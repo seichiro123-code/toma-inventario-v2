@@ -22,17 +22,18 @@
   }
 
   // Hasta dónde llegan las fórmulas. NP, NU, NPA, NI, NPC y NF = FILAS DE DATOS que miran en POSICIONES, UNIDADES, PAUSAS, INCIDENCIAS, POR CÓDIGO y FRANJAS; NT = tomas que lista TOMAS;
-  // NTI = unidades que listan TIEMPOS y LÍNEA; NPL = pausas que lista TIEMPOS; NM = pasillos y torres del mapa de calor.
-  const TAM_EJEMPLO = { NP: 10000, NU: 80, NPA: 150, NI: 500, NPC: 3500, NF: 800, NT: 12, NTI: 12, NPL: 15, NM: 12 };   // chico a propósito: HyperFormula, que calcula las pruebas, se ahoga con rangos grandes
-  const TAM_REAL = { NP: 60000, NU: 600, NPA: 2000, NI: 6000, NPC: 24000, NF: 12000, NT: 24, NTI: 80, NPL: 40, NM: 120 };   // varias tomas completas (≈ 8.000 posiciones, 64 unidades y 3.000 códigos cada una)
+  // NTI = unidades que listan TIEMPOS y LÍNEA; NPL = pausas que lista TIEMPOS; NM = pasillos y torres del mapa de calor; NCR, NSO y NFL = filas de CRUCES, SOBRANTES y FALTANTES.
+  const TAM_EJEMPLO = { NP: 10000, NU: 80, NPA: 150, NI: 500, NPC: 3500, NF: 800, NT: 12, NTI: 12, NPL: 15, NM: 12, NCR: 200, NSO: 500, NFL: 500 };   // chico a propósito: HyperFormula, que calcula las pruebas, se ahoga con rangos grandes
+  const TAM_REAL = { NP: 60000, NU: 600, NPA: 2000, NI: 6000, NPC: 24000, NF: 12000, NT: 24, NTI: 80, NPL: 40, NM: 120, NCR: 6000, NSO: 12000, NFL: 12000 };   // varias tomas completas (≈ 8.000 posiciones, 64 unidades y 3.000 códigos cada una)
 
   // Las columnas de las hojas de datos que usan las fórmulas, con el nombre que deben tener. Si el contrato de la app cambia (se mueve o se renombra una), verificar() falla ANTES de armar un MAESTRO que calcularía mal.
   const COLS_ESPERADAS = {
-    POSICIONES: { A: 'ID toma', L: 'Stock sistema', M: 'Contado', N: 'Diferencia' },
-    UNIDADES: { A: 'ID toma', B: 'Fecha toma', C: 'Unidad', D: 'Tipo', I: 'Contador', N: 'Contadas', O: 'Reconteo de', Z: 'Min. abierta', AC: 'Mayor hueco (min)', AD: 'Ritmo mediano (s)', AE: 'Con diferencia' },
+    POSICIONES: { A: 'ID toma', C: 'Nave', L: 'Stock sistema', M: 'Contado', N: 'Diferencia', T: 'Estado ajuste' },
+    UNIDADES: { A: 'ID toma', B: 'Fecha toma', C: 'Unidad', D: 'Tipo', F: 'Nave', I: 'Contador', N: 'Contadas', O: 'Reconteo de', Z: 'Min. abierta', AC: 'Mayor hueco (min)', AD: 'Ritmo mediano (s)', AE: 'Con diferencia' },
     INCIDENCIAS: { A: 'ID toma', B: 'Tipo' },
     'POR CÓDIGO': { A: 'ID toma', B: 'Código', C: 'Descripción', E: 'Diferencia neta' },
     FRANJAS: { A: 'ID toma', C: 'Unidad', E: 'Franja n.º', F: 'Guardados' },
+    CRUCES: { A: 'ID toma', G: 'Estado' }, SOBRANTES: { A: 'ID toma', M: 'Sobrante final' }, FALTANTES: { A: 'ID toma', M: 'Faltante final' },
     PAUSAS: { A: 'ID toma', B: 'Contador', C: 'Unidad', D: 'Tipo', E: 'Desde', F: 'Hasta', G: 'Min', J: 'Confirma servidor', K: 'Antes (UDC·POS)', L: 'Después (UDC·POS)' },
   };
   function verificar(contratos) {   // contratos = { hoja: [nombres de columna en orden] }
@@ -47,20 +48,64 @@
     }
   }
 
+  // ---------- Decisión 87: cruces mal ubicados, sobrantes y faltantes de UNA toma ----------
+  // Las tres hojas nuevas del archivo TOMA y del MAESTRO. Las columnas de «lo que sobra» y «lo que falta» son las mismas, en espejo.
+  const COLS_CRUCES = {
+    CRUCES: ['ID toma', 'Código', 'Descripción', 'Sobran', 'Faltan', 'Cruce', 'Estado', 'Lote distinto', 'Atendido por', 'Resuelto por', 'Origen'],
+    SOBRANTES: ['ID toma', 'Código', 'Descripción', 'Lote', 'Nave', 'Pasillo / Torre', 'UDC', 'Celda', 'POS', 'Sobra aquí', 'Sobra del código', 'Se cruza con faltantes', 'Sobrante final', 'Estado del cruce', 'Clave ubicación', 'Origen'],
+    FALTANTES: ['ID toma', 'Código', 'Descripción', 'Lote', 'Nave', 'Pasillo / Torre', 'UDC', 'Celda', 'POS', 'Falta aquí', 'Falta del código', 'Se cruza con sobrantes', 'Faltante final', 'Estado del cruce', 'Clave ubicación', 'Origen'],
+  };
+  // filas = las posiciones que entrega excelToma; estados = lo que entrega crucesToma; a = { cod, desc, lote, lugar } (la app sabe qué código, descripción y lote vale en cada posición).
+  // Mismas reglas que inventario.cruces() del servidor (la lista en vivo): vale el reconteo si lo hay, y si no el conteo; lo ya anotado «Ajustado» o «No ajustado», lo sin contar y lo sin código no cuenta.
+  // Lo nuevo: un cruce marcado «No es cruce» no resta nada, y lo que queda sin pareja es el sobrante (o faltante) FINAL de cada código.
+  function cruzar(filas, estados, a) {
+    const est = new Map((estados || []).map((e) => [e.codigo, e])), por = new Map();
+    for (const f of filas || []) {
+      if (f.contado === null || f.contado === undefined || f.estado === 'Ajustado' || f.estado === 'No ajustado') continue;
+      const dif = (f.reconteo === null || f.reconteo === undefined ? f.contado : f.reconteo) - f.sistema, codigo = a.cod(f);
+      if (!dif || !codigo) continue;
+      let g = por.get(codigo); if (!g) por.set(codigo, g = { codigo, descripcion: '', sobran: 0, faltan: 0, sobrantes: [], faltantes: [], lotes: new Set() });
+      const lote = a.lote(f) || '', p = { dif: Math.abs(dif), lote, lugar: a.lugar(f) };
+      g.descripcion = g.descripcion || a.desc(f) || ''; if (lote) g.lotes.add(lote);
+      if (dif > 0) { g.sobran += dif; g.sobrantes.push(p); } else { g.faltan -= dif; g.faltantes.push(p); }
+    }
+    const codigos = [...por.values()].sort((x, y) => (x.codigo < y.codigo ? -1 : x.codigo > y.codigo ? 1 : 0)), porClave = (x, y) => (x.lugar.clave < y.lugar.clave ? -1 : x.lugar.clave > y.lugar.clave ? 1 : 0);
+    for (const g of codigos) {
+      const e = est.get(g.codigo), pareja = g.sobran > 0 && g.faltan > 0;
+      g.pareja = pareja; g.estado = pareja ? (e ? e.estado : 'Pendiente') : 'Sin pareja'; g.tomadoPor = pareja && e ? e.tomado_por || null : null; g.resueltoPor = pareja && e ? e.resuelto_por || null : null;
+      g.cruce = pareja && g.estado !== 'No es cruce' ? Math.min(g.sobran, g.faltan) : 0; g.loteDistinto = pareja && g.lotes.size > 1;
+      g.finalSobra = g.sobran - g.cruce; g.finalFalta = g.faltan - g.cruce; g.sobrantes.sort(porClave); g.faltantes.sort(porClave);
+    }
+    return { codigos, cruces: codigos.filter((g) => g.pareja) };
+  }
+  // las filas de las tres hojas. «Sobra del código», «Se cruza» y «Sobrante final» van solo en la PRIMERA fila de cada código: así se puede sumar la columna sin contar el código dos veces.
+  function filasCruces(r, id, origen) {
+    const lado = (g, ps, total, final) => ps.map((p, i) => { const l = p.lugar; return [id, g.codigo, g.descripcion, p.lote || null, l.nave, l.pasillo, l.udc, l.celda || null, l.pos, p.dif, i ? null : total, i ? null : g.cruce, i ? null : final, g.estado, l.clave, origen]; });
+    return {
+      cruces: r.cruces.map((g) => [id, g.codigo, g.descripcion, g.sobran, g.faltan, g.cruce, g.estado, g.loteDistinto ? 'Sí' : null, g.tomadoPor, g.resueltoPor, origen]),
+      sobrantes: r.codigos.filter((g) => g.finalSobra > 0).flatMap((g) => lado(g, g.sobrantes, g.sobran, g.finalSobra)),
+      faltantes: r.codigos.filter((g) => g.finalFalta > 0).flatMap((g) => lado(g, g.faltantes, g.faltan, g.finalFalta)),
+    };
+  }
+
   function crear(tam, opciones) {
     opciones = opciones || {};
-    const { NP, NU, NPA, NI, NPC, NF, NT } = tam, NTI = tam.NTI ?? TAM_EJEMPLO.NTI, NPL = tam.NPL ?? TAM_EJEMPLO.NPL, NM = tam.NM ?? TAM_EJEMPLO.NM;
+    const { NP, NU, NPA, NI, NPC, NF, NT } = tam, NCR = tam.NCR ?? TAM_EJEMPLO.NCR, NSO = tam.NSO ?? TAM_EJEMPLO.NSO, NFL = tam.NFL ?? TAM_EJEMPLO.NFL, NTI = tam.NTI ?? TAM_EJEMPLO.NTI, NPL = tam.NPL ?? TAM_EJEMPLO.NPL, NM = tam.NM ?? TAM_EJEMPLO.NM;
     const EJ = opciones.ejemplo ? 'EJEMPLO con datos ficticios · ' : '';
     // dónde está cada cosa (las pruebas y el generador leen estas direcciones; todo lo que depende del tamaño se deriva de él)
-    const TITULO = 8 + NTI + 1, L0 = TITULO + 3, M0 = 50;
+    const TITULO = 8 + NTI + 1, L0 = TITULO + 3, M0 = 65;
     const TIEM = { selector: 'B4', mostrada: 'D4', umbral: 'B5', aviso: 'A6', tabla: { fila0: 8, filas: NTI }, titulo: TITULO, nota: TITULO + 1, cab: TITULO + 2, lista: { fila0: L0, filas: NPL }, ultimaFila: L0 + NPL - 1 };
     const LINEA = { slots: [24, 87], fila0: 7, filas: NTI, ultimaFila: 7 + NTI - 1 };   // franjas de 15 min: 24 = 06:00 … 87 = 21:45
     // el mapa de calor, que puede ser largo, va al final del Dashboard
     const DASH = { banner: 'A3', tiles: { eri: 'A5', eru: 'D5', cob: 'G5', neto: 'J5' }, metas: { eri: 'C9', eru: 'E9', cob: 'G9' }, seccion: { tomas: 11, mirar: 26, codigos: 31, incid: 44, mapa: M0 - 2 },
-      tomas: { fila0: 13, filas: 12 }, mirar: [27, 28, 29], codigos: { fila0: 33, filas: 10 }, incid: { fila: 46 }, mapa: { fila0: M0, filas: NM, cols: 8, ult: 'J' }, ultimaFila: M0 + NM - 1 };
+      tomas: { fila0: 13, filas: 12 }, mirar: [27, 28, 29], codigos: { fila0: 33, filas: 10 }, incid: { fila: 46 },
+      naves: { seccion: 48, cab: 49, fila0: 50, lista: ['Modula', 'Nave 1', 'Nave 2', 'Nave 3', 'Nave 4', 'Nave 5', 'Nave 6'], total: 57 }, cruces: { seccion: 59, cab: 60, fila: 61 },
+      mapa: { fila0: M0, filas: NM, cols: 8, ult: 'J' }, ultimaFila: M0 + NM - 1 };
     // la tabla «Capacidad de las fórmulas» (a la derecha de TOMAS): cuántas filas hay en cada hoja de datos y cuántas alcanzan a mirar las fórmulas
-    const CAP = { fila0: 4, hojas: ['Tomas', 'POSICIONES', 'UNIDADES', 'INCIDENCIAS', 'POR CÓDIGO', 'FRANJAS', 'PAUSAS'], usadas: 'U', caben: 'V', estado: 'W', llenas: 'U11' };
+    const CAP = { fila0: 4, hojas: ['Tomas', 'POSICIONES', 'UNIDADES', 'INCIDENCIAS', 'POR CÓDIGO', 'FRANJAS', 'PAUSAS', 'CRUCES', 'SOBRANTES', 'FALTANTES'], usadas: 'U', caben: 'V', estado: 'W' };
+    CAP.llenas = 'U' + (CAP.fila0 + CAP.hojas.length);
     const P = (c) => rg('POSICIONES', c, NP), U = (c) => rg('UNIDADES', c, NU), PA = (c) => rg('PAUSAS', c, NPA), IN = (c) => rg('INCIDENCIAS', c, NI);
+    const CR = (c) => rg('CRUCES', c, NCR), SO = (c) => rg('SOBRANTES', c, NSO), FL = (c) => rg('FALTANTES', c, NFL);
     const PC = (c) => rg("'POR CÓDIGO'", c, NPC), FR = (c) => rg('FRANJAS', c, NF), TO = (c) => rg('TOMAS', c, NT), NN = 'TOMAS!$U$1';
 
     // columnas de ayuda a la derecha de lo que se pega: numeran la primera aparición de cada toma, unidad o código y marcan lo duplicado
@@ -93,7 +138,7 @@
       // capacidad de las fórmulas: se cuenta hasta 2·n + 5000 filas para ver cuántas hay aunque sobrepasen lo que las fórmulas alcanzan a mirar
       ws.getCell('T2').value = 'Capacidad de las fórmulas'; ws.getCell('T2').font = { bold: true, color: { argb: CARBON } };
       encabezado(ws, 3, ['Hoja', 'Filas usadas', 'Filas que caben', 'Estado'], 20); ws.getRow(3).height = 30;
-      const caben = { Tomas: NT, POSICIONES: NP, UNIDADES: NU, INCIDENCIAS: NI, 'POR CÓDIGO': NPC, FRANJAS: NF, PAUSAS: NPA };
+      const caben = { Tomas: NT, POSICIONES: NP, UNIDADES: NU, INCIDENCIAS: NI, 'POR CÓDIGO': NPC, FRANJAS: NF, PAUSAS: NPA, CRUCES: NCR, SOBRANTES: NSO, FALTANTES: NFL };
       CAP.hojas.forEach((h, i) => {
         const r = CAP.fila0 + i, n = caben[h];
         ws.getCell(`T${r}`).value = h;
@@ -241,7 +286,29 @@
       encabezado(d, DASH.seccion.incid + 1, ['Diferencia grande ⚠', 'Reconteos pedidos', 'Correcciones', 'Lote o vcto. distinto', 'No ajustadas', 'Códigos que repiten'], 1); d.getRow(DASH.seccion.incid + 1).height = 30;
       ['c', 'd', 'e', 'f', 'h'].forEach((t, i) => { const c = d.getCell(DASH.incid.fila, 1 + i); c.value = f(`IF(${NN}<1,"",COUNTIFS(${IN('A')},${ult('A')},${IN('B')},"${t}"))`); c.alignment = { horizontal: 'center' }; });
       d.getCell(DASH.incid.fila, 6).value = f(`COUNT(${H})`); d.getCell(DASH.incid.fila, 6).alignment = { horizontal: 'center' };
-      // 5) mapa de calor, al final porque tiene una fila por pasillo o torre: ERI de cada una en las últimas 8 tomas (los inventarios puntuales no entran: no son un pasillo)
+      // 5) alcance y ajustes por nave de la última toma (los inventarios puntuales no tienen nave: no entran aquí)
+      const NV = DASH.naves, ID = ult('A');
+      seccion(NV.seccion, 'Alcance y ajustes por nave · última toma', 'pasillos con algo contado, posiciones, diferencias y cuántas se ajustaron · los inventarios puntuales no tienen nave');
+      encabezado(d, NV.cab, ['Nave', 'Pasillos con conteo', 'Pasillos de la toma', 'Posiciones contadas', 'Posiciones', 'Con menos', 'Con más', 'Ajustadas', 'No ajustadas', 'Sin marcar'], 1); d.getRow(NV.cab).height = 30;
+      NV.lista.forEach((nombre, i) => {
+        const r = NV.fila0 + i, a = `$A${r}`, c = (e) => f(`IF(OR($E${r}="",$E${r}=0),"",${e})`), pp = `${P('A')},${ID},${P('C')},${a}`;
+        d.getCell(`A${r}`).value = nombre; d.getCell(`E${r}`).value = f(`IF(${NN}<1,"",COUNTIFS(${pp}))`);
+        [['B', `COUNTIFS(${U('A')},${ID},${U('F')},${a},${U('O')},"",${U('N')},">0")`], ['C', `COUNTIFS(${U('A')},${ID},${U('F')},${a},${U('O')},"")`], ['D', `COUNTIFS(${pp},${P('M')},"<>")`],
+          ['F', `COUNTIFS(${pp},${P('N')},"<0")`], ['G', `COUNTIFS(${pp},${P('N')},">0")`], ['H', `COUNTIFS(${pp},${P('T')},"Ajustado")`], ['I', `COUNTIFS(${pp},${P('T')},"No ajustado")`], ['J', `MAX(0,F${r}+G${r}-H${r}-I${r})`]]
+          .forEach(([col, e]) => { d.getCell(`${col}${r}`).value = c(e); });
+        for (const col of 'BCDEFGHIJ') d.getCell(`${col}${r}`).alignment = { horizontal: 'center' };
+      });
+      d.getCell(`A${NV.total}`).value = 'Total'; d.getCell(`A${NV.total}`).font = { bold: true };
+      for (const col of 'BCDEFGHIJ') { const c = d.getCell(`${col}${NV.total}`); c.value = f(`IF(${NN}<1,"",SUM(${col}${NV.fila0}:${col}${NV.total - 1}))`); c.font = { bold: true }; c.alignment = { horizontal: 'center' }; }
+      // 6) cruces mal ubicados y lo que sobra o falta SIN pareja (Decisión 87): el detalle está en las hojas CRUCES, SOBRANTES y FALTANTES
+      const CZ = DASH.cruces;
+      seccion(CZ.seccion, 'Cruces y sobrantes · última toma', 'detalle en las hojas CRUCES, SOBRANTES y FALTANTES · «final» = lo que queda sin pareja');
+      encabezado(d, CZ.cab, ['Cruces', 'Movidos', 'Atendiendo', 'Por resolver', 'No es cruce', 'Sobrantes finales (códigos)', 'Sobrantes finales (u)', 'Faltantes finales (códigos)', 'Faltantes finales (u)'], 1); d.getRow(CZ.cab).height = 44;
+      [`COUNTIFS(${CR('A')},${ID})`, `COUNTIFS(${CR('A')},${ID},${CR('G')},"Movido")`, `COUNTIFS(${CR('A')},${ID},${CR('G')},"Tomado")`, `COUNTIFS(${CR('A')},${ID},${CR('G')},"Pendiente")`, `COUNTIFS(${CR('A')},${ID},${CR('G')},"No es cruce")`,
+        `COUNTIFS(${SO('A')},${ID},${SO('M')},">0")`, `SUMIFS(${SO('M')},${SO('A')},${ID})`, `COUNTIFS(${FL('A')},${ID},${FL('M')},">0")`, `SUMIFS(${FL('M')},${FL('A')},${ID})`]
+        .forEach((e, i) => { const c = d.getCell(CZ.fila, 1 + i); c.value = f(`IF(${NN}<1,"",${e})`); c.alignment = { horizontal: 'center' }; c.font = { bold: true }; });
+      for (const [col, argb] of [['D', 'FFFCEBC0'], ['G', 'FFB5D4F4'], ['I', 'FFF7C1C1']]) d.addConditionalFormatting({ ref: `${col}${CZ.fila}`, rules: [{ type: 'cellIs', operator: 'greaterThan', formulae: [0], style: { fill: relleno(argb) } }] });
+      // 7) mapa de calor, al final porque tiene una fila por pasillo o torre: ERI de cada una en las últimas 8 tomas (los inventarios puntuales no entran: no son un pasillo)
       const SM = DASH.seccion.mapa;
       seccion(SM, 'Mapa de calor · ERI por pasillo / torre', f(`"cada columna es una toma (las últimas 8); vacío = esa unidad no se contó"&IF(MAX(${U('AH')})>${NM}," · ⚠ mostrando ${NM} de "&MAX(${U('AH')})&" pasillos/torres","")`));
       encabezado(d, SM + 1, ['Pasillo / torre'], 1);
@@ -283,23 +350,25 @@
     function leeme() {
       const n = (x) => x.toLocaleString('es-PE');
       return [
-        ['Cómo se pega', 'Abre el TOMA, copia las filas de cada hoja (sin la fila de títulos) y pégalas en la primera fila libre de la hoja del MISMO nombre del MAESTRO, de la columna A en adelante: POSICIONES, UNIDADES, INCIDENCIAS, POR CÓDIGO, FRANJAS y PAUSAS. Pega las tomas en orden de fecha, de la más antigua a la más nueva. No pegues sobre las columnas grises ni sobre Motivo y Nota.'],
+        ['Cómo se pega', 'Abre el TOMA, copia las filas de cada hoja (sin la fila de títulos) y pégalas en la primera fila libre de la hoja del MISMO nombre del MAESTRO, de la columna A en adelante: POSICIONES, UNIDADES, INCIDENCIAS, POR CÓDIGO, FRANJAS, PAUSAS, CRUCES, SOBRANTES y FALTANTES. Pega las tomas en orden de fecha, de la más antigua a la más nueva. No pegues sobre las columnas grises ni sobre Motivo y Nota.'],
         ['Aviso de arriba', 'La fila 3 del Dashboard avisa si algo no está bien: que se llenaron las fórmulas de alguna hoja (lo que sobra no se cuenta: mira la tabla «Capacidad de las fórmulas» a la derecha de TOMAS), que alguna toma tiene un problema en la columna Carga, o —si abriste el archivo en «Vista protegida»— que pulses «Habilitar edición» para que Excel calcule. Vacía = todo en orden.'],
-        ['Hojas', 'Dashboard: indicadores contra meta, exactitud por toma, qué mirar primero, códigos que repiten, incidencias y, al final, el mapa de calor por pasillo/torre. TIEMPOS y LÍNEA: tiempos por contador (confidenciales). TOMAS: una fila por toma cargada, con su estado de Carga, y la capacidad de las fórmulas. Las demás son los datos pegados.'],
+        ['Hojas', 'Dashboard: indicadores contra meta, exactitud por toma, qué mirar primero, códigos que repiten, incidencias, alcance y ajustes por nave, cruces y sobrantes y, al final, el mapa de calor por pasillo/torre. TIEMPOS y LÍNEA: tiempos por contador (confidenciales). TOMAS: una fila por toma cargada, con su estado de Carga, y la capacidad de las fórmulas. Las demás son los datos pegados.'],
         ['Carga', 'La columna Carga de TOMAS avisa si a una toma le falta una hoja, si pegaste sus unidades dos veces, si POSICIONES no cuadra con UNIDADES o si una toma quedó antes que otra más antigua.'],
         ['ERI y ERU', 'ERI posiciones = posiciones contadas que cuadran ÷ posiciones contadas (primer conteo). ERI unidades = 1 − (suma de |diferencias| ÷ stock del sistema de lo contado). ERU aprox. = 1 − (productos inesperados + posiciones donde el sistema tenía producto y se halló vacío) ÷ contadas: es APROXIMADO porque la app cuenta por posición y no sabe dónde terminó lo que sobra. Cobertura = contadas ÷ posiciones. Metas orientativas (98 %, 98,5 %, 95 %): cámbialas en la fila 9.'],
         ['Tiempos', 'Un guardado es una posición que el contador confirmó. Hueco = más de [umbral] minutos entre dos guardados seguidos de la misma unidad; el arranque (tomó la unidad → primer guardado) también cuenta. «Sin registros» suma huecos y arranque por encima del umbral; «% sin registros» = sin registros ÷ unidad abierta (tomó → último guardado). «Pos/h neto» = posiciones ÷ (abierta − sin registros). Cambia la toma y el umbral en las casillas amarillas de TIEMPOS. La línea de tiempo cubre de 06:00 a 22:00.'],
+        ['Cruces y sobrantes', 'Un cruce mal ubicado es un código que SOBRA en un lugar y FALTA en otro de la misma toma: lo correcto es mover el físico, no ajustar cada lado por separado. CRUCES lista cada código con pareja (sobran, faltan, cuánto se cruza, su estado —Pendiente, Tomado, Movido o No es cruce— y quién lo atendió). SOBRANTES y FALTANTES listan lo que queda SIN pareja después de los cruces: una fila por ubicación, con el código, el lote y dónde está. «Sobra del código», «Se cruza» y «Sobrante final» (en FALTANTES, «Falta del código», «Se cruza» y «Faltante final») van solo en la primera fila de cada código, para poder sumar la columna sin contar dos veces. Un cruce marcado «No es cruce» no resta nada. Lo ya anotado «Ajustado» o «No ajustado» no cuenta. El sobrante final se calcula como si todos los cruces posibles se hicieran: mira el estado del cruce para saber cuáles ya se movieron. Con cobertura baja puede haber posiciones sin contar donde ese sobrante todavía se cruzaría; un sobrante no prueba una pérdida ni un robo (movimientos del WMS, reubicaciones).'],
+        ['Alcance por nave', 'La tabla del Dashboard cuenta, por nave, los pasillos con algo contado, las posiciones contadas, las diferencias (con menos y con más) y cuántas se ajustaron, no se ajustaron o siguen sin marcar. Los inventarios puntuales no tienen nave y no entran en esa tabla.'],
         ['Inventarios puntuales', 'Los inventarios por código no salen en el mapa de calor por pasillo/torre (no son un pasillo), pero sí en TIEMPOS, LÍNEA y en las cifras de cada toma.'],
         ['Motivo de cada pausa', 'En la hoja PAUSAS, columna Motivo, elige de la lista (Descanso autorizado, Falla de equipo o señal, Buscando producto, Otro, Sin explicar). Lo que dejes vacío figura como «Sin explicar».'],
         ['Límites', 'Un hueco prueba que no hubo guardados, no el porqué: ir al baño o tomar un descanso son necesidades normales, la bandeja Modula puede tardar y buscar un producto lleva tiempo. La app no ve lo que hace la persona fuera de ella, y se puede «burlar» guardando una posición cada pocos minutos: por eso se cruza con la exactitud (% con diferencia y reconteos). Que un código repita no prueba un robo: los errores del WMS dan falsos positivos.'],
         ['Datos personales', 'TIEMPOS, LÍNEA, UNIDADES, FRANJAS y PAUSAS llevan el código de usuario de cada contador (Ley 29733). Avisa a los contadores que se registra la hora de cada guardado y para qué, y acuerda con RR. HH. cómo se usa antes de aplicarlo a medidas disciplinarias.'],
         ['Compatibilidad', 'Solo funciones de Excel antiguo: CONTAR.SI.CONJUNTO, SUMAR.SI.CONJUNTO, SI.ERROR, INDICE, COINCIDIR, MAX, MIN, SI, Y, O, REDONDEAR. No usa MAXIFS, BUSCARX, TEXTO ni matrices dinámicas.'],
-        ['Tamaño de las fórmulas', `Las fórmulas miran hasta ${n(NP)} filas de datos de POSICIONES, ${n(NU)} de UNIDADES, ${n(NPC)} de POR CÓDIGO, ${n(NF)} de FRANJAS, ${n(NPA)} de PAUSAS y ${n(NI)} de INCIDENCIAS (≈ ${NT} tomas). TIEMPOS y LÍNEA muestran ${NTI} unidades y ${NPL} pausas; el mapa de calor, ${NM} pasillos o torres. Si algo se llena, el aviso de arriba lo dice y hay que ampliar las fórmulas.`],
+        ['Tamaño de las fórmulas', `Las fórmulas miran hasta ${n(NP)} filas de datos de POSICIONES, ${n(NU)} de UNIDADES, ${n(NPC)} de POR CÓDIGO, ${n(NF)} de FRANJAS, ${n(NPA)} de PAUSAS, ${n(NI)} de INCIDENCIAS, ${n(NCR)} de CRUCES, ${n(NSO)} de SOBRANTES y ${n(NFL)} de FALTANTES (≈ ${NT} tomas). TIEMPOS y LÍNEA muestran ${NTI} unidades y ${NPL} pausas; el mapa de calor, ${NM} pasillos o torres. Si algo se llena, el aviso de arriba lo dice y hay que ampliar las fórmulas.`],
       ];
     }
 
     return { tam: { ...tam, NTI, NPL, NM }, DASH, TIEM, LINEA, CAP, hojas, completar, leeme };
   }
 
-  return { crear, TAM_EJEMPLO, TAM_REAL, COLS_ESPERADAS, verificar };
+  return { crear, TAM_EJEMPLO, TAM_REAL, COLS_ESPERADAS, COLS_CRUCES, verificar, cruzar, filasCruces };
 }));

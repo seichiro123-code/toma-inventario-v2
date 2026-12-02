@@ -1,7 +1,7 @@
 ﻿/* Toma de inventario · F4.0 — servidor Supabase (Fase 3c). Datos pegados desde Excel; sin Google Sheets. */
 (function () {
   'use strict';
-  var CFG = window.CONFIG, VERSION = 'F4.24';
+  var CFG = window.CONFIG, VERSION = 'F4.25';
   var S = { ses: null, vista: 'login', datos: null, tab: null, zona: null, adminTab: 'avance', usuarios: null, historial: null,
             informe: null, modoCarga: 'normal', pegado: '', pegadoBarras: '', nombreToma: '', ocupado: false, lentos: 0, errCarga: '', online: navigator.onLine, aviso: '', filtroHist: '' };
   var $app = document.getElementById('app'), $capa = document.getElementById('capa'), $aviso = document.getElementById('aviso');
@@ -655,8 +655,18 @@
     });
     return T.c.concat(T.d, T.e, T.f, T.g, T.h);
   }
-  // las seis hojas de datos de una toma, las mismas para el archivo TOMA y para el MAESTRO; devuelve cada una por su nombre corto (uni, pa y pc las usa el MAESTRO para sus columnas de ayuda)
-  function hojasDatosToma(wb, toma, filas, unidades, tiempos, idd) {
+  // Decisión 87: cruces mal ubicados (sobra en un lugar y falta en otro), sobrantes y faltantes FINALES de la toma. La cuenta la hace maestro.js (la misma que prueba el generador de ejemplos); el estado de cada cruce
+  // (Pendiente, Tomado, Movido, No es cruce) lo guarda el servidor. Si la app no cargó maestro.js, se detiene con un mensaje en vez de bajar un archivo sin estas hojas.
+  function crucesToma(toma, filas, estados, origen) {
+    var M = window.Maestro;
+    if (!M || !M.cruzar) throw new Error('No se cargó el módulo del MAESTRO. Cierra y abre la app e inténtalo de nuevo.');
+    return M.filasCruces(M.cruzar(filas, estados, {
+      cod: aCod, desc: aDesc, lote: function (f) { return f.lote_real || aLote(f) || ''; },
+      lugar: function (f) { var torre = f.torre !== null && f.torre !== undefined; return { nave: torre ? 'Modula' : f.nave ? 'Nave ' + f.nave : null, pasillo: torre ? 'Torre ' + f.torre : f.pasillo || null, udc: String(f.udc), celda: f.celda || null, pos: f.pos, clave: f.clave || null }; }
+    }), toma.id, origen);
+  }
+  // las nueve hojas de datos de una toma, las mismas para el archivo TOMA y para el MAESTRO; devuelve cada una por su nombre corto (uni, pa y pc las usa el MAESTRO para sus columnas de ayuda)
+  function hojasDatosToma(wb, toma, filas, unidades, tiempos, idd, estados) {
     var fecha = fechaDe(toma.abierta_en), origen = MARCA.grande + ' · ' + toma.id + ' · ' + idd, vacio = function (x) { return x === null || x === undefined ? null : x; }, op = {}, h = {};
     function hoja(nombre, cols, anchos, formatos, datos) {
       var ws = hojaPlana(wb, nombre, cols, anchos, formatos); datos.forEach(function (r) { ws.addRow(r); });
@@ -674,13 +684,17 @@
     h.fr = hoja('FRANJAS', FRA_COLS, [20, 13, 32, 19, 10, 10, 42], { 4: FMT_HORA }, tiempos.franjas.map(function (x) { return [toma.id, x.contador, x.nombre, horaExcel(x.inicio), x.n, x.guardados, origen]; }));
     h.pa = hoja('PAUSAS', PAU_COLS, [20, 13, 32, 10, 19, 19, 8, 19, 19, 10, 14, 14, 42], { 5: FMT_HORA, 6: FMT_HORA, 8: FMT_HORA, 9: FMT_HORA }, tiempos.pausas.map(function (x) {
       return [toma.id, x.contador, x.nombre, x.tipo, horaExcel(x.desde), horaExcel(x.hasta), vacio(x.min), horaExcel(x.desde_srv), horaExcel(x.hasta_srv), x.confirma, x.antes || null, x.despues || null, origen]; }));
+    var cz = crucesToma(toma, filas, estados, origen), CC = window.Maestro.COLS_CRUCES, ancho = [20, 10, 30, 10, 9, 13, 9, 9, 6, 10, 11, 12, 11, 14, 26, 42];
+    h.cru = hoja('CRUCES', CC.CRUCES, [20, 10, 30, 8, 8, 8, 12, 10, 12, 12, 42], {}, cz.cruces);
+    h.sob = hoja('SOBRANTES', CC.SOBRANTES, ancho, {}, cz.sobrantes);
+    h.fal = hoja('FALTANTES', CC.FALTANTES, ancho, {}, cz.faltantes);
     return h;
   }
-  function armarToma(toma, filas, unidades, tiempos, archivo, idd) {
+  function armarToma(toma, filas, unidades, tiempos, archivo, idd, estados) {
     var wb = new window.ExcelJS.Workbook(), abierta = toma.estado !== 'cerrada';
-    hojasDatosToma(wb, toma, filas, unidades, tiempos, idd);
+    hojasDatosToma(wb, toma, filas, unidades, tiempos, idd, estados);
     hojaLeeme(wb, 'TOMA de «' + toma.nombre + '»', [
-      ['Qué es', 'Todo lo de UNA toma en un solo archivo, para pegarlo en tu plantilla MAESTRO: seis hojas de datos (POSICIONES, UNIDADES, INCIDENCIAS, POR CÓDIGO, FRANJAS y PAUSAS) con siempre las mismas columnas en el mismo orden. Son valores, sin fórmulas: las cuentas las hace el MAESTRO.'],
+      ['Qué es', 'Todo lo de UNA toma en un solo archivo, para pegarlo en tu plantilla MAESTRO: nueve hojas de datos (POSICIONES, UNIDADES, INCIDENCIAS, POR CÓDIGO, FRANJAS, PAUSAS, CRUCES, SOBRANTES y FALTANTES) con siempre las mismas columnas en el mismo orden. Son valores, sin fórmulas: las cuentas las hace el MAESTRO.'],
       ['Estado de la toma', abierta ? 'Se bajó con la toma ABIERTA: es una foto de este momento, no un cierre. Cuando la cierres, descárgala otra vez.' : 'La toma estaba cerrada cuando se bajó.'],
       ['Cómo usarla', 'En el MAESTRO, pega cada hoja debajo de la hoja del mismo nombre (sin la fila de títulos). La columna «ID toma» dice de qué toma es cada fila y permite detectar una toma pegada dos veces.'],
       ['POSICIONES', 'Una fila por posición, siempre las mismas 24 columnas en el mismo orden (las 22 primeras no cambian: hay dashboards que las pegan; al final van «Corregido» y «Motivo corrección»): stock del sistema, contado, diferencia, reconteo, lote y vencimiento reales, situación y estado del ajuste. Sin nombres de personas ni observaciones libres, salvo el motivo de una corrección.'],
@@ -699,6 +713,8 @@
       ['POR CÓDIGO', 'Diferencia neta de cada código en esta toma, sumando sus ubicaciones contadas (lo que nadie contó no aparece). Sirve para ver qué códigos repiten falta o sobra de una toma a otra.'],
       ['FRANJAS', 'Cuántos guardados hizo cada contador en cada franja de 15 minutos (hora de Lima), desde que tomó la unidad hasta su último guardado; incluye las franjas sin guardados.'],
       ['PAUSAS', 'El arranque (de que tomó la unidad al primer guardado) y cada hueco de 3 minutos o más entre dos guardados del mismo contador, con la hora del celular y la del servidor (Confirma servidor = «Sí» si coinciden en ±1 minuto) y entre qué posiciones ocurrió. El MAESTRO decide cuáles cuentan según su umbral.'],
+      ['CRUCES, SOBRANTES y FALTANTES', 'Un cruce mal ubicado es un código que SOBRA en un lugar y FALTA en otro de la misma toma: lo correcto es mover el físico, no ajustar cada lado por separado. CRUCES: una fila por código con pareja (sobran, faltan, cuánto se cruza, estado: Pendiente, Tomado, Movido o No es cruce, y quién lo atendió). SOBRANTES y FALTANTES: lo que queda sin pareja, con código, lote, nave, pasillo o torre, UDC, celda, POS y cantidad; «Sobrante final» / «Faltante final» ya descuenta lo que se cruza (se calcula como si todos los cruces posibles se hicieran; la columna Estado del cruce dice cuáles ya se movieron). La cantidad del código va solo en la primera fila de cada código: se puede sumar la columna sin repetir.'],
+      ['Qué no incluyen', 'El cruce se arma solo por código y solo con posiciones CONTADAS: si una posición sin contar tenía el faltante, el sobrante puede seguir cruzándose con ella. Las posiciones que el ajustador ya marcó Ajustado o No ajustado no entran (están en POSICIONES). Un sobrante no prueba una pérdida ni un robo: puede ser un error del WMS, un movimiento no registrado o una ubicación mal leída.'],
       ['Límites de los tiempos', 'Un hueco prueba que no hubo guardados, no el porqué (descanso, buscar un producto, una falla de señal o de equipo). No ve qué hace la persona fuera de la app. Úsalo para mejorar el proceso, no como prueba por sí solo.'],
       ['Origen', 'Marca de la app en cada fila: «' + MARCA.grande + ' · ID de la toma · ID de descarga». Viaja con los datos aunque copies solo las filas; el fondo y el encabezado, no.'],
       ['Marca de agua', 'Cada hoja lleva de fondo «' + MARCA.grande + '» y, al imprimir, el nombre del archivo y el ID de descarga. Sirve para saber de dónde viene el archivo si lo reenvían; no es una protección: el fondo se puede quitar.'],
@@ -710,15 +726,15 @@
   // Las cuatro hojas con fórmulas (Dashboard, TIEMPOS, LÍNEA y TOMAS) las construye maestro.js, el MISMO módulo con el que el generador de analisis/ arma y prueba los ejemplos; las seis de datos son las del archivo TOMA.
   // La app no calcula las fórmulas (HyperFormula es GPL y solo se usa en las pruebas): el archivo sale sin resultados guardados y Excel los calcula al abrirlo. En «Vista protegida» Excel NO calcula, por eso el aviso
   // de la fila 3 del Dashboard lleva guardado el texto «Habilitar edición». NO es el respaldo: no se registra y no habilita Archivar.
-  function armarMaestro(toma, filas, unidades, tiempos, archivo, idd) {
+  function armarMaestro(toma, filas, unidades, tiempos, archivo, idd, estados) {
     if (!window.Maestro) throw new Error('No se cargó el módulo del MAESTRO. Cierra y abre la app e inténtalo de nuevo.');
     var abierta = toma.estado !== 'cerrada', wb = new window.ExcelJS.Workbook(), M, h;
     // las fórmulas miran las hojas de datos por la LETRA de la columna: si el contrato de la app cambió, esto falla ANTES de bajar un archivo que calcularía mal
-    window.Maestro.verificar({ POSICIONES: BASE_COLS, UNIDADES: UNI_TOMA_COLS, INCIDENCIAS: INC_COLS, 'POR CÓDIGO': PC_COLS, FRANJAS: FRA_COLS, PAUSAS: PAU_COLS });
+    window.Maestro.verificar({ POSICIONES: BASE_COLS, UNIDADES: UNI_TOMA_COLS, INCIDENCIAS: INC_COLS, 'POR CÓDIGO': PC_COLS, FRANJAS: FRA_COLS, PAUSAS: PAU_COLS, CRUCES: window.Maestro.COLS_CRUCES.CRUCES, SOBRANTES: window.Maestro.COLS_CRUCES.SOBRANTES, FALTANTES: window.Maestro.COLS_CRUCES.FALTANTES });
     M = window.Maestro.crear(window.Maestro.TAM_REAL, { vistaProtegida: true }); wb.calcProperties.fullCalcOnLoad = true;
-    M.hojas(wb); h = hojasDatosToma(wb, toma, filas, unidades, tiempos, idd); M.completar(wb, h);
+    M.hojas(wb); h = hojasDatosToma(wb, toma, filas, unidades, tiempos, idd, estados); M.completar(wb, h);
     hojaLeeme(wb, 'MAESTRO de «' + toma.nombre + '»', [
-      ['Qué es', 'La plantilla MAESTRO con los datos de ESTA toma ya cargados: cuatro hojas con fórmulas (Dashboard, TIEMPOS, LÍNEA y TOMAS) y seis de datos (POSICIONES, UNIDADES, INCIDENCIAS, POR CÓDIGO, FRANJAS y PAUSAS, las mismas del archivo TOMA). Para ver la historia, pega debajo las demás tomas desde sus archivos TOMA.'],
+      ['Qué es', 'La plantilla MAESTRO con los datos de ESTA toma ya cargados: cuatro hojas con fórmulas (Dashboard, TIEMPOS, LÍNEA y TOMAS) y nueve de datos (POSICIONES, UNIDADES, INCIDENCIAS, POR CÓDIGO, FRANJAS, PAUSAS, CRUCES, SOBRANTES y FALTANTES, las mismas del archivo TOMA). Para ver la historia, pega debajo las demás tomas desde sus archivos TOMA.'],
       ['Estado de la toma', abierta ? 'Se bajó con la toma ABIERTA: es una foto de este momento, no un cierre. Cuando la cierres, descárgalo otra vez.' : 'La toma estaba cerrada cuando se bajó.'],
       ['Habilitar edición', 'Las cuentas son fórmulas: Excel las calcula al abrir el archivo, pero NO mientras esté en «Vista protegida» (le pasa a todo archivo descargado). Pulsa «Habilitar edición», arriba, y el Dashboard se llena; hasta entonces se ve vacío.']]
       .concat(M.leeme(), [
@@ -730,9 +746,10 @@
   }
   // lo que piden el archivo TOMA y el MAESTRO: las posiciones, las unidades y los tiempos de una toma (el servidor los entrega por separado)
   function leerTomaCompleta(id) {
-    return Promise.all([cargarExcelJS(), traerPaginas(id, 'excelToma', {}, null), traerPaginas(id, 'paqueteToma', { hoja: 'unidades' }, null), api('tiemposToma', { id: id, umbral: UMBRAL_PAUSA })]).then(function (v) {
+    return Promise.all([cargarExcelJS(), traerPaginas(id, 'excelToma', {}, null), traerPaginas(id, 'paqueteToma', { hoja: 'unidades' }, null), api('tiemposToma', { id: id, umbral: UMBRAL_PAUSA }), api('crucesToma', { id: id })]).then(function (v) {
       if (!v[3].ok) throw new Error(v[3].mensaje || 'No se pudieron leer los tiempos de la toma.');
-      return { toma: v[1].primero.toma, posiciones: v[1].filas, unidades: v[2].filas, tiempos: v[3] };
+      if (!v[4].ok) throw new Error(v[4].mensaje || 'No se pudieron leer los cruces de la toma.');
+      return { toma: v[1].primero.toma, posiciones: v[1].filas, unidades: v[2].filas, tiempos: v[3], estados: v[4].estados };
     });
   }
   // El servidor entrega cada hoja por trozos de hasta 2.000 filas; aquí se juntan. Las usan el respaldo, la TOMA y el MAESTRO.
@@ -1550,7 +1567,7 @@
       var id = b.dataset.id; ocupar(b, 'Preparando…');
       leerTomaCompleta(id).then(function (t) {
         var archivo = archivoToma('TOMA_', t.toma), idd = idDescarga();
-        return armarToma(t.toma, t.posiciones, t.unidades, t.tiempos, archivo, idd).then(function (buf) {
+        return armarToma(t.toma, t.posiciones, t.unidades, t.tiempos, archivo, idd, t.estados).then(function (buf) {
           descargarArchivo(buf, archivo); liberarBoton(b);
           avisoPaquete('TOMA descargada', archivo, 'Tiene ' + t.posiciones.length + ' posiciones y ' + t.unidades.length + ' unidades, en 6 hojas de datos listas para el MAESTRO. ' + (t.toma.estado !== 'cerrada'
             ? 'La toma sigue abierta: es una foto de este momento, no un cierre. Cuando cierres la toma, descárgala otra vez.'
@@ -1562,7 +1579,7 @@
       var id = b.dataset.id; ocupar(b, 'Preparando…');
       leerTomaCompleta(id).then(function (t) {
         var archivo = archivoToma('MAESTRO_', t.toma), idd = idDescarga();
-        return armarMaestro(t.toma, t.posiciones, t.unidades, t.tiempos, archivo, idd).then(function (buf) {
+        return armarMaestro(t.toma, t.posiciones, t.unidades, t.tiempos, archivo, idd, t.estados).then(function (buf) {
           descargarArchivo(buf, archivo); liberarBoton(b);
           avisoPaquete('MAESTRO descargado', archivo, 'Trae esta toma (' + t.posiciones.length + ' posiciones y ' + t.unidades.length + ' unidades) con las cuentas ya armadas. Ábrelo en Excel de escritorio y pulsa «Habilitar edición» para que calcule: hasta entonces el Dashboard se ve vacío. ' + (t.toma.estado !== 'cerrada'
             ? 'La toma sigue abierta: es una foto de este momento, no un cierre. Cuando cierres la toma, descárgalo otra vez.'
